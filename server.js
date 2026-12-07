@@ -180,7 +180,7 @@ if (TRUST_PROXY === '1' || TRUST_PROXY === 'true') app.set('trust proxy', 1);
 app.use((req, res, next) => {
   res.set('X-Content-Type-Options', 'nosniff');
   res.set('X-Frame-Options', 'DENY');
-  res.set('Referrer-Policy', 'no-referrer');
+  res.set('Referrer-Policy', 'strict-origin-when-cross-origin'); // o OpenStreetMap exige Referer nos pedidos de tiles
   next();
 });
 

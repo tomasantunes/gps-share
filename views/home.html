@@ -17,8 +17,9 @@
 <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
   const map = L.map('map').setView([39.5, -8.0], 6); // Portugal por defeito
-  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxZoom: 19,
+    referrerPolicy: 'strict-origin-when-cross-origin', // exigido pela política de uso do OSM
     attribution: '&copy; contribuidores do OpenStreetMap'
   }).addTo(map);
 
