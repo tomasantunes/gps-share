@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Entrar · GPS Share</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<main style="max-width:400px">
+  <h1>Painel de administração</h1>
+  <p class="sub">Entra para gerir a partilha da tua localização.</p>
+  <form class="card" method="post" action="/admin/login">
+    <label for="username">Utilizador</label>
+    <input id="username" name="username" type="text" autocomplete="username" required autofocus>
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required>
+    <div style="margin-top:16px"><button type="submit">Entrar</button></div>
+    <div id="err" class="error" hidden></div>
+  </form>
+</main>
+<script>
+  const e = new URLSearchParams(location.search).get('erro');
+  if (e) {
+    const el = document.getElementById('err');
+    el.textContent = e === 'bloqueado'
+      ? 'Demasiadas tentativas falhadas. Tenta de novo daqui a 15 minutos.'
+      : 'Utilizador ou password incorretos.';
+    el.hidden = false;
+  }
+</script>
+</body>
+</html>

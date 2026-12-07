@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Admin · GPS Share</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<main>
+  <div class="row" style="justify-content:space-between">
+    <div>
+      <h1>Painel de administração</h1>
+      <p class="sub">Controla o que aparece em <a href="/home" target="_blank">/home</a>.</p>
+    </div>
+    <form method="post" action="/admin/logout"><button class="secondary" type="submit">Sair</button></form>
+  </div>
+
+  <!-- Estado público -->
+  <section class="card">
+    <h2>Visibilidade pública</h2>
+    <div class="row" style="margin-bottom:12px">
+      <span id="sharingPill" class="pill">…</span>
+      <button id="toggleSharing" class="secondary">…</button>
+      <button id="clearLoc" class="secondary">Apagar última posição</button>
+    </div>
+    <dl id="lastLoc"><dt>Última posição</dt><dd>—</dd></dl>
+    <p class="muted" id="precisionNote"></p>
+  </section>
+
+  <!-- Opção 1: browser -->
+  <section class="card">
+    <h2>Opção 1 · Partilhar a partir deste browser</h2>
+    <p class="muted">Abre esta página no telemóvel e carrega no botão. Funciona sem instalar nada,
+      mas o Android só deixa o browser ler o GPS enquanto esta página estiver aberta e com o ecrã ligado.</p>
+    <div class="row">
+      <button id="startBrowser">Começar a partilhar deste dispositivo</button>
+      <button id="stopBrowser" class="secondary" disabled>Parar</button>
+    </div>
+    <p id="browserStatus" class="muted" style="margin-top:10px"></p>
+    <p id="httpsWarn" class="error" hidden>Atenção: o browser só dá acesso ao GPS em HTTPS (ou em localhost).
+      Põe a app atrás do nginx com certificado antes de usar no telemóvel.</p>
+  </section>
+
+  <!-- Opção 2: app Android -->
+  <section class="card">
+    <h2>Opção 2 · App Android em segundo plano (recomendado)</h2>
+    <p class="muted">Para a posição continuar a atualizar com o ecrã desligado, usa uma app gratuita que já existe
+      e envia a posição para este URL. Não precisas de publicar nada na Play Store.</p>
+    <label>URL de envio (secreto: não o partilhes)</label>
+    <div class="row">
+      <div id="ingestUrl" class="mono" style="flex:1">…</div>
+      <button id="copyUrl" class="secondary">Copiar</button>
+    </div>
+
+    <details style="margin-top:14px">
+      <summary>OwnTracks</summary>
+      <ol>
+        <li>Instala o <b>OwnTracks</b> (Play Store ou F-Droid).</li>
+        <li>Preferências → Ligação → Modo: <b>HTTP</b>.</li>
+        <li>Host/URL: cola o URL acima.</li>
+        <li>Modo de monitorização: <b>Significant</b> (poupa bateria) ou <b>Move</b> (mais frequente).</li>
+      </ol>
+    </details>
+    <details>
+      <summary>GPSLogger</summary>
+      <ol>
+        <li>Instala o <b>GPSLogger</b> (F-Droid ou GitHub).</li>
+        <li>Logging details → <b>Log to custom URL</b> → ativar.</li>
+        <li>URL: o URL acima seguido de
+          <code>&amp;lat=%LAT&amp;lon=%LON&amp;acc=%ACC&amp;time=%TIMESTAMP&amp;batt=%BATT</code></li>
+        <li>Método HTTP: GET. Define o intervalo em Performance (ex.: 60 s).</li>
+      </ol>
+    </details>
+    <details>
+      <summary>Traccar Client</summary>
+      <ol>
+        <li>Instala o <b>Traccar Client</b> (Play Store).</li>
+        <li>Server URL: cola o URL acima.</li>
+        <li>Define a frequência e ativa o serviço.</li>
+      </ol>
+    </details>
+    <details>
+      <summary>Importante no Xiaomi (HyperOS / MIUI)</summary>
+      <ol>
+        <li>Definições → Apps → [app] → <b>Poupança de bateria: Sem restrições</b>.</li>
+        <li>Ativa o <b>Arranque automático</b> da app.</li>
+        <li>Permissão de localização: <b>Permitir sempre</b> + localização precisa.</li>
+        <li>No ecrã de apps recentes, bloqueia a app (cadeado) para não ser fechada.</li>
+      </ol>
+    </details>
+  </section>
+</main>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  let state = null, watchId = null, wakeLock = null, lastSent = null;
+
+  async function api(path, body) {
+    const r = await fetch(path, body === undefined ? { cache: 'no-store' } : {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    });
+    if (r.status === 401) { location.reload(); throw new Error('sessão expirada'); }
+    return r.json();
+  }
+
+  function fmt(ts) { return ts ? new Date(ts).toLocaleString('pt-PT') : '—'; }
+
+  function render() {
+    const s = state;
+    $('sharingPill').textContent = s.sharing ? 'Visível em /home' : 'Escondida';
+    $('sharingPill').className = 'pill ' + (s.sharing ? 'ok' : 'warn');
+    $('toggleSharing').textContent = s.sharing ? 'Esconder localização' : 'Mostrar localização';
+    $('ingestUrl').textContent = s.ingestUrl;
+    $('httpsWarn').hidden = s.secureContext && window.isSecureContext;
+    const meters = Math.round(111320 / 10 ** s.precision);
+    $('precisionNote').textContent =
+      `Em público, as coordenadas são arredondadas a ${s.precision} casas decimais (≈ ${meters} m). Altera PUBLIC_PRECISION no .env.`;
+    const l = s.location;
+    $('lastLoc').innerHTML = l ? `
+      <dt>Coordenadas</dt><dd>${l.lat.toFixed(6)}, ${l.lon.toFixed(6)}</dd>
+      <dt>Precisão</dt><dd>${l.accuracy ? Math.round(l.accuracy) + ' m' : '—'}</dd>
+      <dt>Hora</dt><dd>${fmt(l.timestamp)}</dd>
+      <dt>Origem</dt><dd>${l.source}${l.battery != null ? ' · bateria ' + Math.round(l.battery <= 1 ? l.battery * 100 : l.battery) + '%' : ''}</dd>`
+      : '<dt>Última posição</dt><dd>Ainda não foi recebida nenhuma posição.</dd>';
+  }
+
+  async function load() { state = await api('/api/admin/state'); render(); }
+
+  $('toggleSharing').onclick = async () => {
+    await api('/api/admin/sharing', { sharing: !state.sharing }); load();
+  };
+  $('clearLoc').onclick = async () => {
+    await api('/api/admin/clear', {}); load();
+  };
+  $('copyUrl').onclick = async () => {
+    try { await navigator.clipboard.writeText(state.ingestUrl); $('copyUrl').textContent = 'Copiado!'; }
+    catch { $('copyUrl').textContent = 'Copia à mão'; }
+    setTimeout(() => $('copyUrl').textContent = 'Copiar', 2000);
+  };
+
+  // --- Partilha pelo browser -------------------------------------------------
+  function distance(a, b) {
+    const R = 6371000, toRad = (x) => x * Math.PI / 180;
+    const dLat = toRad(b.lat - a.lat), dLon = toRad(b.lon - a.lon);
+    const h = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.sin(dLon / 2) ** 2;
+    return 2 * R * Math.asin(Math.sqrt(h));
+  }
+
+  async function onPosition(p) {
+    const pos = { lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy,
+                  speed: p.coords.speed, ts: p.timestamp };
+    // Envia no máximo a cada 10 s, ou logo se se mover mais de 25 m
+    const due = !lastSent || Date.now() - lastSent.at > 10000 || distance(lastSent, pos) > 25;
+    $('browserStatus').textContent = `GPS ativo · precisão ${Math.round(pos.acc)} m · ${new Date().toLocaleTimeString('pt-PT')}`;
+    if (!due) return;
+    try {
+      await api('/api/admin/location', pos);
+      lastSent = { ...pos, at: Date.now() };
+      load();
+    } catch (e) { $('browserStatus').textContent = 'Erro a enviar: ' + e.message; }
+  }
+
+  function onError(e) {
+    const msgs = { 1: 'Permissão de localização recusada.', 2: 'Posição indisponível.', 3: 'Tempo esgotado à espera do GPS.' };
+    $('browserStatus').textContent = msgs[e.code] || e.message;
+  }
+
+  async function requestWakeLock() {
+    try { if ('wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen'); } catch {}
+  }
+
+  $('startBrowser').onclick = async () => {
+    if (!('geolocation' in navigator)) return onError({ message: 'Este browser não suporta geolocalização.' });
+    watchId = navigator.geolocation.watchPosition(onPosition, onError,
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 30000 });
+    await requestWakeLock(); // mantém o ecrã ligado enquanto partilha
+    $('startBrowser').disabled = true; $('stopBrowser').disabled = false;
+    $('browserStatus').textContent = 'À espera do GPS…';
+  };
+
+  $('stopBrowser').onclick = () => {
+    if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+    watchId = null; lastSent = null;
+    if (wakeLock) { wakeLock.release(); wakeLock = null; }
+    $('startBrowser').disabled = false; $('stopBrowser').disabled = true;
+    $('browserStatus').textContent = 'Partilha pelo browser parada.';
+  };
+
+  // O wake lock é libertado quando o separador fica escondido; volta a pedi-lo
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && watchId !== null) requestWakeLock();
+  });
+
+  load();
+  setInterval(load, 30000);
+</script>
+</body>
+</html>
