@@ -17,6 +17,8 @@ const {
   PORT = '3000',
   PUBLIC_PRECISION = '3',
   STALE_MINUTES = '30',
+  ADDRESS_ZOOM = '',
+  NOMINATIM_CONTACT = '',
   TRUST_PROXY = '0',
 } = process.env;
 
@@ -32,6 +34,11 @@ if (problems.length) {
 
 const precision = Math.min(6, Math.max(0, parseInt(PUBLIC_PRECISION, 10) || 3));
 const staleMs = (parseInt(STALE_MINUTES, 10) || 30) * 60 * 1000;
+
+// Nível de detalhe da morada (zoom do Nominatim): 18 = n.º de porta, 17 = rua, 14 = bairro, 10 = cidade.
+// Por defeito acompanha PUBLIC_PRECISION, para a morada não revelar mais do que as coordenadas.
+const ZOOM_BY_PRECISION = { 0: 8, 1: 10, 2: 14, 3: 16, 4: 17 };
+const addressZoom = parseInt(ADDRESS_ZOOM, 10) || ZOOM_BY_PRECISION[precision] || 18;
 const SESSION_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 dias
 
 // ---------------------------------------------------------------------------
@@ -296,8 +303,61 @@ function ingest(req, res) {
 app.get('/api/ingest', ingest);
 app.post('/api/ingest', ingest);
 
+// ---------------------------------------------------------------------------
+// Morada aproximada (geocodificação inversa via Nominatim / OpenStreetMap)
+// Política de uso: máx. 1 pedido/s, User-Agent identificável, resultados em cache.
+// ---------------------------------------------------------------------------
+const geocodeCache = new Map(); // "lat,lon" arredondados -> { short, full }
+const geocodeInFlight = new Map();
+let lastGeocodeAt = 0;
+const USER_AGENT = `gps-share/1.0${NOMINATIM_CONTACT ? ` (${NOMINATIM_CONTACT})` : ''}`;
+
+function formatAddress(d) {
+  const a = d.address || {};
+  const street = a.road || a.pedestrian || a.footway || a.square;
+  const parts = [
+    street && a.house_number ? `${street} ${a.house_number}` : street,
+    a.neighbourhood || a.quarter || a.suburb || a.city_district,
+    a.city || a.town || a.village || a.municipality || a.county,
+    a.country,
+  ];
+  const short = [...new Set(parts.filter(Boolean))].join(', ');
+  return { short: short || d.display_name || null, full: d.display_name || short || null };
+}
+
+async function reverseGeocode(lat, lon) {
+  const key = `${lat},${lon}`;
+  if (geocodeCache.has(key)) return geocodeCache.get(key);
+  if (geocodeInFlight.has(key)) return geocodeInFlight.get(key);
+  if (Date.now() - lastGeocodeAt < 1100) return null; // tenta outra vez no próximo pedido
+  lastGeocodeAt = Date.now();
+
+  const job = (async () => {
+    try {
+      const url = 'https://nominatim.openstreetmap.org/reverse?format=jsonv2' +
+        `&lat=${lat}&lon=${lon}&zoom=${addressZoom}&accept-language=pt`;
+      const r = await fetch(url, {
+        headers: { 'User-Agent': USER_AGENT },
+        signal: AbortSignal.timeout(6000),
+      });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const result = formatAddress(await r.json());
+      if (geocodeCache.size > 500) geocodeCache.delete(geocodeCache.keys().next().value);
+      geocodeCache.set(key, result);
+      return result;
+    } catch (err) {
+      console.warn('Falha a obter morada:', err.message);
+      return null;
+    } finally {
+      geocodeInFlight.delete(key);
+    }
+  })();
+  geocodeInFlight.set(key, job);
+  return job;
+}
+
 // --- API pública ------------------------------------------------------------
-app.get('/api/public', (req, res) => {
+app.get('/api/public', async (req, res) => {
   res.set('Cache-Control', 'no-store');
   if (!state.sharing || !state.location) return res.json({ available: false });
 
@@ -306,12 +366,20 @@ app.get('/api/public', (req, res) => {
   // Precisão mínima mostrada ≈ metade da célula da grelha arredondada
   const gridMeters = 111320 / factor / 2;
   const loc = state.location;
+  const lat = round(loc.lat);
+  const lon = round(loc.lon);
+
+  // A morada é calculada a partir das coordenadas já arredondadas
+  const address = await reverseGeocode(lat, lon);
 
   res.json({
     available: true,
-    lat: round(loc.lat),
-    lon: round(loc.lon),
+    lat,
+    lon,
+    precision,
     accuracy: Math.round(Math.max(loc.accuracy || 0, gridMeters)),
+    address: address ? address.short : null,
+    addressFull: address ? address.full : null,
     updatedAt: loc.timestamp,
     stale: Date.now() - loc.timestamp > staleMs,
   });

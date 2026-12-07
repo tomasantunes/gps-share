@@ -11,8 +11,31 @@
 <main>
   <h1>Onde estou agora</h1>
   <p class="sub" id="status">A carregar…</p>
+
+  <section class="card" id="info" hidden>
+    <dl>
+      <dt>Morada</dt>
+      <dd id="address">A obter morada…</dd>
+      <dt>Coordenadas</dt>
+      <dd>
+        <span id="coords" class="mono-inline">—</span>
+        <button id="copyCoords" class="link" type="button">copiar</button>
+      </dd>
+      <dt>Precisão</dt>
+      <dd id="accuracy">—</dd>
+      <dt>Abrir em</dt>
+      <dd>
+        <a id="linkGoogle" target="_blank" rel="noopener">Google Maps</a> ·
+        <a id="linkOsm" target="_blank" rel="noopener">OpenStreetMap</a>
+      </dd>
+    </dl>
+  </section>
+
   <div id="map"></div>
-  <p class="muted" style="margin-top:10px">A página atualiza sozinha a cada 15 segundos. A posição é aproximada.</p>
+  <p class="muted" style="margin-top:10px">
+    A página atualiza sozinha a cada 15 segundos. A posição e a morada são aproximadas.
+    Morada obtida via Nominatim © contribuidores do OpenStreetMap.
+  </p>
 </main>
 <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
@@ -23,8 +46,8 @@
     attribution: '&copy; contribuidores do OpenStreetMap'
   }).addTo(map);
 
-  let marker = null, circle = null, firstFix = true;
-  const statusEl = document.getElementById('status');
+  let marker = null, circle = null, firstFix = true, coordsText = '';
+  const $ = (id) => document.getElementById(id);
 
   function timeAgo(ts) {
     const s = Math.round((Date.now() - ts) / 1000);
@@ -36,15 +59,21 @@
     return new Date(ts).toLocaleString('pt-PT');
   }
 
+  function formatDistance(m) {
+    return m >= 1000 ? `± ${(m / 1000).toLocaleString('pt-PT', { maximumFractionDigits: 1 })} km` : `± ${m} m`;
+  }
+
   async function refresh() {
     try {
       const r = await fetch('/api/public', { cache: 'no-store' });
       const d = await r.json();
       if (!d.available) {
-        statusEl.textContent = 'A localização não está a ser partilhada neste momento.';
+        $('status').textContent = 'A localização não está a ser partilhada neste momento.';
+        $('info').hidden = true;
         if (marker) { map.removeLayer(marker); map.removeLayer(circle); marker = circle = null; }
         return;
       }
+
       const pos = [d.lat, d.lon];
       if (!marker) {
         marker = L.marker(pos).addTo(map);
@@ -54,12 +83,32 @@
         circle.setLatLng(pos).setRadius(d.accuracy);
       }
       if (firstFix) { map.fitBounds(circle.getBounds(), { maxZoom: 15 }); firstFix = false; }
-      statusEl.textContent = `Última atualização ${timeAgo(d.updatedAt)}` +
+
+      coordsText = `${d.lat.toFixed(d.precision)}, ${d.lon.toFixed(d.precision)}`;
+      $('coords').textContent = coordsText;
+      $('accuracy').textContent = formatDistance(d.accuracy);
+      $('address').textContent = d.address || 'A obter morada…';
+      $('address').title = d.addressFull || '';
+      $('linkGoogle').href = `https://www.google.com/maps/search/?api=1&query=${d.lat},${d.lon}`;
+      $('linkOsm').href = `https://www.openstreetmap.org/?mlat=${d.lat}&mlon=${d.lon}#map=16/${d.lat}/${d.lon}`;
+      marker.bindPopup(d.address ? `${d.address}<br><small>${coordsText}</small>` : coordsText);
+      $('info').hidden = false;
+
+      $('status').textContent = `Última atualização ${timeAgo(d.updatedAt)}` +
         (d.stale ? ' — pode estar desatualizada.' : '.');
+
+      // Se a morada ainda não chegou, volta a tentar mais cedo
+      if (!d.address) setTimeout(refresh, 3000);
     } catch {
-      statusEl.textContent = 'Não foi possível obter a localização. A tentar de novo…';
+      $('status').textContent = 'Não foi possível obter a localização. A tentar de novo…';
     }
   }
+
+  $('copyCoords').onclick = async () => {
+    try { await navigator.clipboard.writeText(coordsText); $('copyCoords').textContent = 'copiado!'; }
+    catch { $('copyCoords').textContent = 'copia à mão'; }
+    setTimeout(() => $('copyCoords').textContent = 'copiar', 2000);
+  };
 
   refresh();
   setInterval(refresh, 15000);

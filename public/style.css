@@ -33,3 +33,6 @@ dt { color: var(--muted); }
 dd { margin: 0; }
 details summary { cursor: pointer; font-weight: 600; }
 details ol { padding-left: 20px; }
+.mono-inline { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .9rem; }
+button.link { background: none; border: none; padding: 0 0 0 8px; color: var(--accent); font-size: .85rem; cursor: pointer; text-decoration: underline; }
+a { color: var(--accent); }
